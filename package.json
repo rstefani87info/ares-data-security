@@ -1,0 +1,26 @@
+{
+  "name": "@ares/data-security",
+  "version": "1.0.0",
+  "description": "Security, encryption and identity utilities",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "security",
+    "crypto",
+    "encryption",
+    "identity"
+  ],
+  "author": "Roberto Stefani",
+  "license": "MIT",
+  "dependencies": {
+    "@ares/data-crypto": "workspace:^",
+    "@ares/data-data": "workspace:^"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*"
+  }
+}
