@@ -8,7 +8,7 @@ const PASSWORD_DESCRIPTOR = {
   minLength: 8,
   maxLength: 100,
   required: true,
-  parametersValidationRoles: (request) =>({
+  parametersValidationRoles: () =>({
       password: { ...PASSWORD_DESCRIPTOR, source: (req) => req.password },
     }),
 };
@@ -138,50 +138,30 @@ export function decrypt(data, password, options = {}) {
   return decryptByKey(data, legacyKey, { ...options, password });
 }
 
-function encryptByKey(data, key, options = {}) {
-  if (typeof data === "string") {
-    return encryptText(data, key, options);
-  }
-  if (Array.isArray(data)) {
-    return encryptArray(data, key, options);
-  }
-  if (
-    typeof data === "number" ||
+function isPrimitiveOrNonEncryptableObject(data) {
+  return typeof data === "number" ||
     typeof data === "boolean" ||
     data instanceof Date ||
     data instanceof RegExp ||
-    data instanceof Function
-  ) {
-    return data;
-  }
-  if (typeof data === "object" && data !== null) {
-    return encryptObject(data, key, options);
-  }
+    data instanceof Function;
+}
+
+function encryptByKey(data, key, options = {}) {
+  if (typeof data === "string") { return encryptText(data, key, options); }
+  if (Array.isArray(data)) { return encryptArray(data, key, options); }
+  if (isPrimitiveOrNonEncryptableObject(data)) { return data; }
+  if (typeof data === "object" && data !== null) { return encryptObject(data, key, options); }
   return data;
 }
 
 function decryptByKey(data, key, options = {}) {
   if (typeof data === "string") {
-    const decryptor = isDynamicEncryptedText(data)
-      ? options?.password ?? key
-      : key;
+    const decryptor = isDynamicEncryptedText(data) ? options?.password ?? key : key;
     return decryptText(data, decryptor, options);
   }
-  if (Array.isArray(data)) {
-    return decryptArray(data, key, options);
-  }
-  if (
-    typeof data === "number" ||
-    typeof data === "boolean" ||
-    data instanceof Date ||
-    data instanceof RegExp ||
-    data instanceof Function
-  ) {
-    return data;
-  }
-  if (typeof data === "object" && data !== null) {
-    return decryptObject(data, key, options);
-  }
+  if (Array.isArray(data)) { return decryptArray(data, key, options); }
+  if (isPrimitiveOrNonEncryptableObject(data)) { return data; }
+  if (typeof data === "object" && data !== null) { return decryptObject(data, key, options); }
   return data;
 }
 
@@ -202,16 +182,62 @@ export function getSyncUniqueId() {
   return `sync-${Date.now().toString(36)}-${_syncUniqueIdCounter.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export async function getDeviceId() {
-  // helper-device.js
+async function getNodeDeviceId(deviceTypes) {
+  const type = deviceTypes.node;
+  const os = await import("os");
+  const interfaces = os.networkInterfaces();
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name] ?? []) {
+      if (!iface.internal && iface.mac !== "00:00:00:00:00:00") {
+        return `${type}-${hash(iface.mac.replaceAll(":", ""), "CRC-32")}`;
+      }
+    }
+  }
+  return `${type}-${hash(os.hostname(), "CRC-32")}`;
+}
 
-  const isNode = typeof process !== "undefined" && process.versions?.node;
-  const isReactNative =
-     
-    typeof navigator !== "undefined" && navigator.product === "ReactNative";
-  const isBrowser =
+async function getReactNativeDeviceId(deviceTypes) {
+  try {
+    const DeviceInfo = (await import("react-native-device-info")).default;
+    const uniqueId = await DeviceInfo.getUniqueId();
+    return `${deviceTypes.reactNative}-${hash(uniqueId.substring(0, 8), "CRC-32")}`;
+  } catch {
+    throw new Error("failed_getting_unique_device_id_react_native");
+  }
+}
+
+function getBrowserDataString() {
+  return [
+    navigator?.userAgent,
+    navigator?.language,
     // eslint-disable-next-line no-undef
-    typeof window !== "undefined" && typeof window.document !== "undefined";
+    screen?.colorDepth,
+    // eslint-disable-next-line no-undef
+    `${screen?.width}x${screen?.height}`,
+    new Date().getTimezoneOffset(),
+    navigator.hardwareConcurrency ?? 0,
+    navigator?.deviceMemory ?? 0,
+  ].join("|");
+}
+
+function getBrowserDeviceId(deviceTypes) {
+  let browserId = localStorage.getItem("app_device_uuid_prefix");
+  if (!browserId) {
+    let browserData = getBrowserDataString();
+    const fingerprintHex = (hash(browserData, "sha256") >>> 0).toString(16).padStart(8, "0");
+    browserData = browserData ? fingerprintHex : Math.random().toString(36).substring(2, 10);
+    browserId = `${hash(deviceTypes.browser, "CRC-32")}-${hash(browserData, "CRC-32")}`;
+    localStorage.setItem("app_device_uuid_prefix", browserId);
+  }
+  return browserId;
+}
+
+// eslint-disable-next-line require-await
+export async function getDeviceId() {
+  const isNode = typeof process !== "undefined" && process.versions?.node;
+  const isReactNative = typeof navigator !== "undefined" && navigator.product === "ReactNative";
+  // eslint-disable-next-line no-undef
+  const isBrowser = typeof window !== "undefined" && typeof window.document !== "undefined";
 
   const deviceTypes = {
     node: hash("node", "CRC-32"),
@@ -219,71 +245,9 @@ export async function getDeviceId() {
     browser: hash("web", "CRC-32"),
   };
 
-  // 1. NODE.JS (Uses hardware MAC address or hostname)
-  if (isNode) {
-    const type = deviceTypes.node;
-    const os = await import("os");
-    const interfaces = os.networkInterfaces();
-
-    for (const name of Object.keys(interfaces)) {
-      for (const iface of interfaces[name] ?? []) {
-        if (!iface.internal && iface.mac !== "00:00:00:00:00:00") {
-          return `${type}-${hash(iface.mac.replaceAll(":", ""), "CRC-32")}`;
-        }
-      }
-    }
-    return `${type}-${hash(os.hostname(), "CRC-32")}`;
-  }
-
-  // 2. REACT NATIVE (Uses hardware unique id from native library)
-  if (isReactNative) {
-    try {
-      const DeviceInfo = (await import("react-native-device-info")).default;
-      const uniqueId = await DeviceInfo.getUniqueId();
-      return `${deviceTypes.reactNative}-${hash(
-        uniqueId.substring(0, 8),
-        "CRC-32",
-      )}`;
-    } catch {
-      throw new Error("failed_getting_unique_device_id_react_native");
-    }
-  }
-
-  // 3. REACT / BROWSER WEB (Persistence in localStorage)
-  if (isBrowser) {
-     
-    let browserId = localStorage.getItem("app_device_uuid_prefix");
-    if (!browserId) {
-      let browserData = [
-         
-        navigator?.userAgent,
-         
-        navigator?.language,
-        // eslint-disable-next-line no-undef
-        screen?.colorDepth,
-        // eslint-disable-next-line no-undef
-        `${screen?.width}x${screen?.height}`,
-        new Date().getTimezoneOffset(),
-         
-        navigator.hardwareConcurrency ?? 0,
-         
-        navigator?.deviceMemory ?? 0,
-      ].join("|");
-      const fingerprintHex = (hash(browserData, "sha256") >>> 0)
-        .toString(16)
-        .padStart(8, "0");
-      browserData = browserData
-        ? fingerprintHex
-        : Math.random().toString(36).substring(2, 10);
-      browserId = `${hash(deviceTypes.browser, "CRC-32")}-${hash(
-        browserData,
-        "CRC-32",
-      )}`;
-       
-      localStorage.setItem("app_device_uuid_prefix", browserId);
-    }
-    return browserId;
-  }
+  if (isNode) { return getNodeDeviceId(deviceTypes); }
+  if (isReactNative) { return getReactNativeDeviceId(deviceTypes); }
+  if (isBrowser) { return getBrowserDeviceId(deviceTypes); }
 
   return undefined;
 }
